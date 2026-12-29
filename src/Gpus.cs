@@ -78,6 +78,25 @@ static unsafe class Dxgi
         return gpus;
     }
 
+    // The IDXGIAdapter1 with this LUID (release it), or zero.
+    public static IntPtr Adapter(long luid)
+    {
+        IntPtr factory;
+        Guid iid = IID_IDXGIFactory6;
+        if (CreateDXGIFactory2(0, &iid, &factory) < 0) return IntPtr.Zero;
+        try
+        {
+            for (uint i = 0; Enum(factory, i, HighPerformance, out var adapter); i++)
+            {
+                var d = Desc(adapter);
+                if ((((long)d.LuidHigh << 32) | d.LuidLow) == luid) return adapter;
+                Marshal.Release(adapter);
+            }
+            return IntPtr.Zero;
+        }
+        finally { Marshal.Release(factory); }
+    }
+
     static long? FirstLuid(IntPtr factory, int preference)
     {
         if (!Enum(factory, 0, preference, out var adapter)) return null;

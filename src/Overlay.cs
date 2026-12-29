@@ -2,7 +2,9 @@
 // two inputs you can tell which you're looking at) and its resolution and refresh rate; then the
 // game's frame rate and memory, the GPU's memory, and how busy the GPU and the CPU are. Drag it
 // anywhere; let go near an edge, a corner or the middle of one and it snaps there, or hold Shift to
-// place it exactly. Each display keeps its own spot. It never takes focus. Alt+O shows and hides it.
+// place it exactly. Each display keeps its own spot, and so does each game you drag it in. In a game that
+// shows its own FPS or latency, it lines up beside that (see Readout). It never takes focus. Alt+O shows
+// and hides it.
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -27,6 +29,14 @@ public sealed class Overlay : IDisposable
     readonly Dictionary<string, Badge> badges = new();
     List<Displays.Active> displays = new();
     Reading? last;
+    // The game showing on each display, by its window: kept while something on another display is in front.
+    readonly Dictionary<string, GameWindow> games = new();
+    // Every game window seen that is still open, so coming back to one doesn't start its looks over.
+    readonly Dictionary<IntPtr, GameWindow> known = new();
+    readonly Readout readout = new();
+    readonly System.Threading.SemaphoreSlim looking = new(1);
+
+    sealed record GameWindow(IntPtr Window, string Exe, ReadoutTrack Track);
 
     public Overlay(Settings settings) => this.settings = settings;
 
@@ -43,6 +53,7 @@ public sealed class Overlay : IDisposable
         Shown = false;
         foreach (var b in badges.Values) b.Close();
         badges.Clear();
+        games.Clear();
     }
 
     // Each reading (once a second while the overlay is on): one badge per display showing.
@@ -69,6 +80,7 @@ public sealed class Overlay : IDisposable
         // The app in front, whether or not it's drawing frames.
         GetWindowThreadProcessId(GetForegroundWindow(), out uint frontPid);
         var frontApp = r.Snapshot.Apps.FirstOrDefault(a => a.Procs.Any(p => p.Pid == frontPid));
+        FindGames(frontApp);
         const double GB = 1024.0 * 1024 * 1024;
         foreach (var d in displays)
         {
@@ -81,7 +93,7 @@ public sealed class Overlay : IDisposable
                 badge.Resized += b =>
                 {
                     var on = displays.FirstOrDefault(s => s.Device == b.Device);
-                    if (on != null && !b.Dragging) Place(b, on);
+                    if (on != null && !b.Dragging) Place(b, on, now: true);
                 };
                 badge.Show();
             }
@@ -138,15 +150,103 @@ public sealed class Overlay : IDisposable
         return (double)width / height > 2.2 ? name + " UW" : name;
     }
 
-    // Where its display's badge goes: its saved spot, kept on the display; the top centre at first.
+    // The game in front is its display's, until something else is in front there.
+    void FindGames(AppGroup? frontApp)
+    {
+        foreach (var closed in known.Keys.Where(k => !IsWindow(k)).ToList()) known.Remove(closed);
+        foreach (var gone in games.Where(g => !IsWindow(g.Value.Window) || IsIconic(g.Value.Window) || displays.All(d => d.Device != g.Key)).Select(g => g.Key).ToList())
+            games.Remove(gone);
+        var hwnd = GetForegroundWindow();
+        if (hwnd != IntPtr.Zero && GetWindowRect(hwnd, out var r) && r.Right > r.Left)
+        {
+            int cx = (r.Left + r.Right) / 2, cy = (r.Top + r.Bottom) / 2;
+            var on = displays.FirstOrDefault(s => cx >= s.X && cx < s.X + s.Width && cy >= s.Y && cy < s.Y + s.Height);
+            if (on != null && frontApp != null && Sorter.Classify(frontApp).Kind == AppKind.Game)
+            {
+                if (games.GetValueOrDefault(on.Device)?.Window != hwnd)
+                {
+                    foreach (var before in games.Where(g => g.Value.Window == hwnd).Select(g => g.Key).ToList()) games.Remove(before);
+                    if (!known.TryGetValue(hwnd, out var game)) known[hwnd] = game = new(hwnd, System.IO.Path.GetFileName(frontApp.Path ?? frontApp.Name), new());
+                    games[on.Device] = game;
+                }
+            }
+            else if (on != null && frontApp != null) games.Remove(on.Device);
+        }
+        // Nothing to look at: let the graphics memory it takes go.
+        if (games.Count == 0 && looking.Wait(0))
+        {
+            try { readout.Dispose(); }
+            finally { looking.Release(); }
+        }
+        if (!settings.AlignToGame || !Readout.Supported) return;
+        foreach (var (device, game) in games)
+            if (game.Track.Due(Environment.TickCount64) && settings.GameAlign.GetValueOrDefault(game.Exe) != "off") LookAt(device, game);
+    }
+
+    async void LookAt(string device, GameWindow game)
+    {
+        if (displays.FirstOrDefault(d => d.Device == device) is not { } on) return;
+        game.Track.Busy = true;
+        Look look = default;
+        try
+        {
+            look = await System.Threading.Tasks.Task.Run(async () =>
+            {
+                await looking.WaitAsync();
+                try { return await readout.Find(game.Window, on.Luid); }
+                catch { readout.Dispose(); throw; }  // the driver restarted, say: start afresh next time
+                finally { looking.Release(); }
+            });
+        }
+        // The game closing or changing its screen mode mid-look, or a driver restart: the next look will do.
+        catch (Exception e) when (e is COMException or ArgumentException or InvalidOperationException or InvalidCastException or UnauthorizedAccessException) { }
+        finally { game.Track.Busy = false; }
+        if (!game.Track.Add(look, Environment.TickCount64) || games.GetValueOrDefault(device) != game) return;
+        var d = displays.FirstOrDefault(s => s.Device == device);
+        if (d != null && badges.TryGetValue(device, out var badge) && !badge.Dragging) Place(badge, d);
+    }
+
+    // Lining up on or off, from the tray; on starts afresh in the games you'd dragged it away in.
+    public void Align(bool on)
+    {
+        settings.AlignToGame = on;
+        if (on)
+            foreach (var exe in settings.GameAlign.Where(g => g.Value == "off").Select(g => g.Key).ToList()) settings.GameAlign.Remove(exe);
+        settings.Save();
+        if (last != null) Update(last);
+    }
+
+    // The readout of the game on a display, when lining up with it.
+    Box? ReadoutOn(Displays.Active d) =>
+        settings.AlignToGame && games.TryGetValue(d.Device, out var game) && settings.GameAlign.GetValueOrDefault(game.Exe) != "off"
+        && game.Track.At is Box b && b.MiddleX >= d.X && b.MiddleX < d.X + d.Width && b.MiddleY >= d.Y && b.MiddleY < d.Y + d.Height ? b : null;
+
+    // Lined up with a readout: in its row, on the side with the room; or under it, their outer ends in line.
+    static (int X, int Y) Beside(Box b, int w, int h, Displays.Active d) =>
+        (b.MiddleX > d.X + d.Width / 2 ? b.Left - ReadoutGap(b) - w : b.Right + ReadoutGap(b), b.MiddleY - h / 2);
+    static (int X, int Y) Below(Box b, int w, Displays.Active d) =>
+        (b.MiddleX > d.X + d.Width / 2 ? b.Right - w : b.Left, b.Bottom + Margin);
+    static int ReadoutGap(Box b) => Math.Max(Margin, b.Height * 3 / 2);
+
+    // Where its display's badge goes: lined up with the game's own readout if it has one; else its saved spot,
+    // the game's or the display's; the top centre at first.
     // A spot is held by the side it's nearest (left, centre, right), so as the line grows or shrinks
     // with its figures, that side stays put: snapped to the right edge, it grows leftward.
-    void Place(Badge badge, Displays.Active d)
+    void Place(Badge badge, Displays.Active d, bool now = false)
     {
         var (w, h) = badge.Size();
         if (w == 0) return;
         int x, y;
-        if (settings.OverlaySpots.TryGetValue(d.Device, out var spot) && spot.Length == 3)
+        string? exe = games.GetValueOrDefault(d.Device)?.Exe;
+        if (ReadoutOn(d) is Box b)
+        {
+            (x, y) = Beside(b, w, h, d);
+            if (x < d.X || x + w > d.X + d.Width || settings.GameAlign.GetValueOrDefault(exe!) == "below") (x, y) = Below(b, w, d);
+            x -= d.X;
+            y -= d.Y;
+        }
+        else if ((exe != null && settings.GameSpots.TryGetValue(exe, out var spots) && spots.TryGetValue(d.Device, out var spot)
+                  || settings.OverlaySpots.TryGetValue(d.Device, out spot)) && spot.Length == 3)
         {
             x = spot[2] switch
             {
@@ -163,11 +263,12 @@ public sealed class Overlay : IDisposable
         }
         x = Math.Clamp(x, 0, Math.Max(0, d.Width - w));
         y = Math.Clamp(y, 0, Math.Max(0, d.Height - h));
-        badge.MoveTo(d.X + x, d.Y + y);
+        badge.MoveTo(d.X + x, d.Y + y, now);
     }
 
     // Let go: snap to an edge, a corner or an edge's middle when near one (exactly where dropped with
-    // Shift held), and keep the spot.
+    // Shift held), and keep the spot: the game's when there's one on this display, else the display's.
+    // Lined up with a readout, it snaps beside or under that; dropped anywhere else, it stays there in that game.
     void Dropped(Badge badge, int left, int top, bool exact)
     {
         var (w, h) = badge.Size();
@@ -177,20 +278,41 @@ public sealed class Overlay : IDisposable
                 ?? displays.FirstOrDefault(s => s.Device == badge.Device);
         if (d == null) return;
         if (d.Device != badge.Device) d = displays.FirstOrDefault(s => s.Device == badge.Device);  // each display has its own badge
-        if (d == null) return;  // its display went while it was being dragged  // each display has its own badge
+        if (d == null) return;  // its display went while it was being dragged
+
+        string? exe = games.GetValueOrDefault(d.Device)?.Exe;
+        if (exe != null && ReadoutOn(d) is Box b)
+        {
+            bool Near((int X, int Y) p) => !exact && Math.Abs(left - p.X) < Snap && Math.Abs(top - p.Y) < Snap;
+            int Away((int X, int Y) p) => Math.Abs(left - p.X) + Math.Abs(top - p.Y);
+            var beside = Beside(b, w, h, d);
+            var below = Below(b, w, d);
+            bool fits = beside.X >= d.X && beside.X + w <= d.X + d.Width;
+            if (fits && Near(beside) || Near(below))
+            {
+                bool under = !fits || !Near(beside) || Near(below) && Away(below) < Away(beside);
+                settings.GameAlign[exe] = under ? "below" : "beside";
+                settings.Save();
+                Place(badge, d, now: true);
+                return;
+            }
+            settings.GameAlign[exe] = "off";
+        }
 
         int x = exact ? Math.Clamp(left - d.X, 0, Math.Max(0, d.Width - w)) : SnapTo(left - d.X, w, d.Width);
         int y = exact ? Math.Clamp(top - d.Y, 0, Math.Max(0, d.Height - h)) : SnapTo(top - d.Y, h, d.Height);
         // Held by the side it's nearest, by its centre's third of the display.
         int third = (x + w / 2) * 3 / Math.Max(1, d.Width);
-        settings.OverlaySpots[d.Device] = third switch
+        var spots = settings.OverlaySpots;
+        if (exe != null && !settings.GameSpots.TryGetValue(exe, out spots!)) settings.GameSpots[exe] = spots = new();
+        spots[d.Device] = third switch
         {
             >= 2 => new[] { d.Width - x - w, y, 2 },
             1 => new[] { x + w / 2 - d.Width / 2, y, 1 },
             _ => new[] { x, y, 0 },
         };
         settings.Save();
-        badge.MoveTo(d.X + x, d.Y + y);
+        badge.MoveTo(d.X + x, d.Y + y, now: true);
     }
 
     static int SnapTo(int pos, int size, int span)
@@ -212,6 +334,8 @@ public sealed class Overlay : IDisposable
     struct RECT { public int Left, Top, Right, Bottom; }
 
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RECT r);
+    [DllImport("user32.dll")] static extern bool IsWindow(IntPtr h);
+    [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
 
@@ -348,26 +472,36 @@ public sealed class Overlay : IDisposable
 
         public event Action<Badge>? Resized;
         bool? inGameShown;
-        bool inGameWanted, fading;
+        bool inGameWanted;
+        // What to change once it's faded out, while it's fading.
+        List<Action>? unseen;
 
-        // A game's figures coming or going: fade out, change, fade back in (placed again while unseen).
-        void ShowGame(bool inGame)
+        // Fade out, change, fade back in.
+        void FadeThrough(Action change)
         {
-            inGameWanted = inGame;
-            void Apply() => frames.Visibility = framesDivider.Visibility = gameCell.Visibility =
-                (inGameShown = inGameWanted) == true ? Visibility.Visible : Visibility.Collapsed;
-            if (inGameShown == null) { Apply(); return; }
-            if (inGameShown == inGame || fading) return;
-            fading = true;
+            if (unseen != null) { unseen.Add(change); return; }
+            unseen = new() { change };
             var content = (UIElement)Content;
             var fadeOut = new DoubleAnimation(0, TimeSpan.FromMilliseconds(120));
             fadeOut.Completed += (_, _) =>
             {
-                Apply();
-                fading = false;
+                var changes = unseen;
+                unseen = null;
+                foreach (var c in changes!) c();
                 content.BeginAnimation(OpacityProperty, new DoubleAnimation(1, TimeSpan.FromMilliseconds(200)) { EasingFunction = new QuadraticEase() });
             };
             content.BeginAnimation(OpacityProperty, fadeOut);
+        }
+
+        // A game's figures coming or going (placed again while unseen).
+        void ShowGame(bool inGame)
+        {
+            if (inGameWanted == inGame && inGameShown != null) return;
+            inGameWanted = inGame;
+            void Apply() => frames.Visibility = framesDivider.Visibility = gameCell.Visibility =
+                (inGameShown = inGameWanted) == true ? Visibility.Visible : Visibility.Collapsed;
+            if (inGameShown == null) Apply();
+            else FadeThrough(Apply);
         }
 
         public void Set(string gpu, string rest, GpuVendor vendor, bool inGame, string fpsText, string generatedText, string gpuText, double? heat, string cpuText, string gameText, string vramText, string vramOfText)
@@ -394,10 +528,19 @@ public sealed class Overlay : IDisposable
             return h != IntPtr.Zero && GetWindowRect(h, out var r) ? (r.Right - r.Left, r.Bottom - r.Top) : (0, 0);
         }
 
-        public void MoveTo(int x, int y)
+        (int X, int Y)? target;
+
+        // A real move fades out here and in there, rather than jump; `now` for one that follows the mouse or its size.
+        public void MoveTo(int x, int y, bool now)
         {
             var h = new WindowInteropHelper(this).Handle;
-            if (h != IntPtr.Zero) SetWindowPos(h, new IntPtr(-1), x, y, 0, 0, 0x0001 | 0x0010 | 0x0040);
+            if (h == IntPtr.Zero || !GetWindowRect(h, out var r)) return;
+            bool first = target == null;
+            if (!now && target == (x, y) && unseen != null) return;  // on its way
+            target = (x, y);
+            void Move() => SetWindowPos(h, new IntPtr(-1), target.Value.X, target.Value.Y, 0, 0, 0x0001 | 0x0010 | 0x0040);
+            if (now || first || Math.Abs(r.Left - x) + Math.Abs(r.Top - y) < 24) Move();
+            else FadeThrough(Move);
         }
 
         [StructLayout(LayoutKind.Sequential)]

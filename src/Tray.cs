@@ -35,6 +35,10 @@ public sealed class Tray : IDisposable
     // Whether the overlay is on, for its check mark (set by App).
     public Func<bool>? OverlayShown;
 
+    // Lining the overlay up with a game's own FPS readout: whether it's on, or null to hide it (set by App).
+    public Func<bool?>? AlignOn;
+    public event Action? ToggleAlign;
+
     // The display switch's label for now, or null to hide it (set by App).
     public Func<string?>? DisplaysLabel;
 
@@ -51,12 +55,14 @@ public sealed class Tray : IDisposable
         }) { Checked = Settings.StartsWithWindows };
         var displays = new Forms.ToolStripMenuItem("", null, (_, _) => SwitchDisplays?.Invoke());
         var overlay = new Forms.ToolStripMenuItem("Overlay on each display (Alt+O)", null, (_, _) => ToggleOverlay?.Invoke());
+        var align = new Forms.ToolStripMenuItem("Line up with a game's own FPS readout", null, (_, _) => ToggleAlign?.Invoke());
         var update = new Forms.ToolStripMenuItem("", null, (_, _) => InstallUpdate?.Invoke());
         update.Font = new Font(update.Font, FontStyle.Bold);
         menu.Items.Add(update);
         menu.Items.Add(open);
         menu.Items.Add(displays);
         menu.Items.Add(overlay);
+        menu.Items.Add(align);
         menu.Items.Add(startup);
         var drivers = new Forms.ToolStripMenuItem("Check NVIDIA for driver updates", null, (_, _) => ToggleDriverCheck?.Invoke());
         menu.Items.Add(drivers);
@@ -76,6 +82,9 @@ public sealed class Tray : IDisposable
         {
             startup.Checked = Settings.StartsWithWindows;
             overlay.Checked = OverlayShown?.Invoke() ?? false;
+            var aligned = AlignOn?.Invoke();
+            align.Visible = aligned != null;
+            align.Checked = aligned == true;
             var label = DisplaysLabel?.Invoke();
             displays.Visible = label != null;
             if (label != null) displays.Text = "Display: " + System.Globalization.CultureInfo.CurrentCulture.TextInfo.ToTitleCase(label.ToLowerInvariant()).Replace("Rtx", "RTX");

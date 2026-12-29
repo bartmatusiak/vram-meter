@@ -35,6 +35,14 @@ public sealed class Settings
     // Where you've dragged each display's badge: x, y from the display's top-left, in pixels.
     public Dictionary<string, int[]> OverlaySpots { get; set; } = new();
 
+    // Where you've dragged it in each game (by its .exe), per display, the same way: a game without one uses the spot above.
+    public Dictionary<string, Dictionary<string, int[]>> GameSpots { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
+    // Lining the overlay up with a game's own FPS readout (see Readout), and where beside it in a game you've
+    // dragged it in: "beside" (the default), "below", or "off" when you put it elsewhere.
+    public bool AlignToGame { get; set; } = true;
+    public Dictionary<string, string> GameAlign { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
     // Sort each new app between the GPUs as it shows up.
     public bool AutoSort { get; set; }
 
@@ -47,6 +55,8 @@ public sealed class Settings
         {
             var s = JsonSerializer.Deserialize<Settings>(System.IO.File.ReadAllText(File)) ?? new();
             s.Decided = new HashSet<string>(s.Decided, StringComparer.OrdinalIgnoreCase);  // JSON gives back a case-sensitive set
+            s.GameSpots = new(s.GameSpots, StringComparer.OrdinalIgnoreCase);
+            s.GameAlign = new(s.GameAlign, StringComparer.OrdinalIgnoreCase);
             return s;
         }
         catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException) { return new(); }

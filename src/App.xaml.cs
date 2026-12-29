@@ -67,6 +67,8 @@ public partial class App : Application
         window.OverlayOn = overlay.Shown;
         tray.OverlayShown = () => overlay.Shown;
         tray.ToggleOverlay += ToggleOverlay;
+        tray.AlignOn = () => Readout.Supported ? window.Settings.AlignToGame : null;
+        tray.ToggleAlign += () => overlay.Align(!window.Settings.AlignToGame);
         tray.DriverCheckOn = () => window.Settings.DriverCheck;
         tray.ToggleDriverCheck += () =>
         {

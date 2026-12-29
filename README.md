@@ -24,6 +24,11 @@ day: one line of numbers that tells me how a game is really running, without a c
 - **Temperature at a glance.** The GPU's name is green while it's cool, turns amber around 65 °C and red past 75 °C.
 - **Out of the way.** Drag it anywhere and it snaps to edges and corners, or hold Shift to place it exactly. Every
   display gets its own, it never steals focus from the game, and **Alt+O** shows and hides it.
+- **Lines up with the game's own readout.** Halo Infinite shows its own FPS and latency in the top-right corner, and
+  moves them on its menus. The overlay finds them and sits in line beside them, and goes back to its spot when
+  they're off. Drag it under them and it stays under. Works with any game that writes its FPS or ms in a top corner
+  (tested with Halo Infinite). Windows 11.
+- **A spot for each game.** Drag it somewhere else while you're in a game and that's where it goes in that game.
 - **Steady numbers.** Every figure has a fixed-width slot, so nothing jitters as the values change.
 
 ### Cool, warm, hot
@@ -109,6 +114,10 @@ the workaround: apps start on the GPU whose display is main, and stay there when
   DRIVER. Off in the tray menu. AMD and Intel have no such lookup, so for their GPUs DRIVER shows a
   CHECK AMD › or CHECK INTEL › link to their own update tools instead; nothing is sent for those.
 - Runs as you, never as administrator, so it can only end what you could end in Task Manager.
+- To line the overlay up with a game's own FPS readout, it takes a picture of the game's window every few seconds
+  (as OBS would) and reads its top corners with Windows' own text recognition, on your PC. Nothing is kept or sent,
+  only a game's window is looked at, and it never touches the game's memory or files. Off in the tray menu:
+  Line up with a game's own FPS readout.
 - Won't end Windows' own processes, services, anything Windows marks critical, or itself.
 - Ends a process only after checking, through the same handle it ends it with, that it is the same
   .exe started at the same moment as the one listed, so a reused process ID can't be hit.
@@ -126,6 +135,7 @@ the workaround: apps start on the GPU whose display is main, and stay there when
 | VRAM | Windows' GPU memory counters, per app and per GPU |
 | GPU utilization | Windows' GPU engine counters, per app and per GPU |
 | FPS | Event Tracing for Windows, read with Microsoft's TraceEvent library |
+| Lining up with a game's readout | Windows Graphics Capture and Windows' built-in OCR |
 | Frame generation | NVIDIA Reflex's latency markers (PCLStats) |
 | GPU vitals | NVML, NVIDIA's monitoring library, and DXGI |
 | Monitors | DDC/CI, to switch a monitor's input |
@@ -160,7 +170,7 @@ Installed apps (uninstall there, or `install.ps1 -Remove`). Rerun it after chang
 - `src/`: the app (WPF on .NET 10). `Gpus.cs` reads the GPUs (DirectX) and the GPU memory counters;
   `Processes.cs` names and ends processes; `GpuPreferences.cs` sets an app's GPU; `Sorter.cs` tells
   games from the rest; `Displays.cs` switches and lists displays; `GpuStats.cs` the GPUs' temperature, power, clocks and fan;
-  `Load.cs` GPU and CPU use; `Overlay.cs` the overlay;
+  `Load.cs` GPU and CPU use; `Overlay.cs` the overlay; `Readout.cs` finds a game's own FPS readout;
   `Tray.cs` the tray icon; `Updater.cs` updating itself; `MainWindow.xaml` the window.
 - `src/make-icon.ps1`: draws `VramMeter.ico`.
 - `docs/screenshots/`: the pictures above, drawn the way bartmatusiak.com draws them.
