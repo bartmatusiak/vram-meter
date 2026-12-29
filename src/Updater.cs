@@ -24,6 +24,9 @@ public sealed class Updater
     const string Latest = "https://api.github.com/repos/bartmatusiak/vram-meter/releases/latest";
     const string SetupName = "VramMeterSetup.exe";
 
+    // This VRAM Meter's version (the csproj's <Version>). Above Http, which needs it: they're set in the order written.
+    public static Version Current { get; } = typeof(Updater).Assembly.GetName().Version ?? new Version(0, 0, 0);
+
     static readonly HttpClient Http = CreateHttp();
     static HttpClient CreateHttp()
     {
@@ -36,9 +39,6 @@ public sealed class Updater
     readonly Settings settings;
     readonly System.Windows.Threading.DispatcherTimer timer = new() { Interval = TimeSpan.FromHours(6) };
     bool installing;
-
-    // This VRAM Meter's version (the csproj's <Version>).
-    public static Version Current { get; } = typeof(Updater).Assembly.GetName().Version ?? new Version(0, 0, 0);
 
     // A newer release than this one, once a check has found one.
     public Release? Available { get; private set; }
